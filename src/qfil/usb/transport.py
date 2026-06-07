@@ -33,7 +33,7 @@ DEFAULT_USB_IDS = ((0x05C6, 0x9008), (0x05C6, 0x900E))
 class QualcommUsbTransport:
     vid: int = 0x05C6
     pid: int = 0x9008
-    timeout_ms: int = 5000
+    timeout_ms: int = 30000
     write_chunk_size: int = 1024 * 1024
 
     def __post_init__(self) -> None:
@@ -42,7 +42,7 @@ class QualcommUsbTransport:
         self.ep_out = None
 
     @classmethod
-    def auto(cls, timeout_ms: int = 5000) -> "QualcommUsbTransport":
+    def auto(cls, timeout_ms: int = 30000) -> "QualcommUsbTransport":
         for vid, pid in DEFAULT_USB_IDS:
             if usb.core.find(idVendor=vid, idProduct=pid) is not None:
                 return cls(vid=vid, pid=pid, timeout_ms=timeout_ms)

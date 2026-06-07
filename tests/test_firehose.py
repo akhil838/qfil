@@ -26,6 +26,7 @@ class FakeTransport:
         self.responses = list(responses or [])
         self.read_chunks = list(read_chunks or [])
         self.writes: list[bytes] = []
+        self.drain_calls: list[tuple[int, int]] = []
 
     def write(self, data: bytes) -> None:
         self.writes.append(bytes(data))
@@ -40,7 +41,7 @@ class FakeTransport:
         pass
 
     def drain(self, timeout_ms: int = 1000, max_rounds: int = 30) -> None:
-        pass
+        self.drain_calls.append((timeout_ms, max_rounds))
 
     def read(self, size: int = 1024 * 1024, timeout_ms: int | None = None) -> bytes:
         del timeout_ms
@@ -166,6 +167,61 @@ class FirehoseTests(unittest.TestCase):
 
         seen = [_classify_write(write) for write in transport.writes if write]
         self.assertEqual(seen, ["patch"])
+
+    def test_patch_metadata_attributes_are_not_sent_to_firehose(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            xml_path = root / "patch.xml"
+            xml_path.write_text(
+                """<?xml version="1.0" ?>
+<patches>
+  <patch filename="DISK" physical_partition_number="0"
+    start_sector="1" byte_offset="0" size_in_bytes="4"
+    value="0" what="Update GPT metadata" />
+</patches>
+""",
+                encoding="utf-8",
+            )
+            transport = FakeTransport()
+            client = FirehoseClient(transport, FirehoseConfig(max_xml_size=2048))
+
+            client.process_xml_file(xml_path, root)
+
+        payload = transport.writes[0].decode()
+        self.assertIn("<patch", payload)
+        self.assertNotIn("what=", payload)
+
+    def test_process_xml_file_drains_between_firehose_commands(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "payload.bin").write_bytes(b"ABCD")
+            xml_path = root / "rawprogram.xml"
+            xml_path.write_text(
+                """<?xml version="1.0" ?>
+<data>
+  <program filename="payload.bin" SECTOR_SIZE_IN_BYTES="4"
+    num_partition_sectors="1" physical_partition_number="0"
+    start_sector="0" />
+  <patch filename="DISK" physical_partition_number="0"
+    start_sector="1" byte_offset="0" size_in_bytes="4"
+    value="0" what="Update GPT metadata" />
+</data>
+""",
+                encoding="utf-8",
+            )
+            transport = FakeTransport()
+            client = FirehoseClient(
+                transport,
+                FirehoseConfig(
+                    sector_size=4,
+                    max_payload_to_target=4,
+                    max_xml_size=2048,
+                ),
+            )
+
+            client.process_xml_file(xml_path, root)
+
+        self.assertGreaterEqual(len(transport.drain_calls), 4)
 
     def test_write_file_element_streams_payload(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
