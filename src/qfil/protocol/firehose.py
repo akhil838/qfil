@@ -50,6 +50,30 @@ class FirehoseConfig:
     ack_raw_data_every: int = 0
 
 
+FIREHOSE_PROGRAM_ATTRS = frozenset(
+    {
+        "SECTOR_SIZE_IN_BYTES",
+        "filename",
+        "file_sector_offset",
+        "num_partition_sectors",
+        "physical_partition_number",
+        "start_sector",
+    }
+)
+FIREHOSE_PATCH_ATTRS = frozenset(
+    {
+        "SECTOR_SIZE_IN_BYTES",
+        "byte_offset",
+        "filename",
+        "physical_partition_number",
+        "size_in_bytes",
+        "start_sector",
+        "value",
+    }
+)
+FIREHOSE_DRAIN_TIMEOUT_MS = 200
+
+
 class FirehoseClient:
     def __init__(
         self, transport: FirehoseTransport, config: FirehoseConfig | None = None
@@ -198,26 +222,41 @@ class FirehoseClient:
                 elem.clear()
                 continue
             elems_by_order[_firehose_tag_order(elem.tag)].append(
-                ET.fromstring(ET.tostring(elem))
+                _protocol_element(elem)
             )
             elem.clear()
         for index in sorted(elems_by_order):
             for elem in elems_by_order[index]:
                 if elem.tag == "program" and elem.get("filename", ""):
-                    entry = _program_entry_from_element(xml_path, elem)
+                    self.transport.drain(timeout_ms=FIREHOSE_DRAIN_TIMEOUT_MS)
+                    entry = _program_entry_from_element(
+                        xml_path, _filter_element_attrs(elem, FIREHOSE_PROGRAM_ATTRS)
+                    )
                     self.program(entry, image_dir, progress=progress)
+                    self.transport.drain(timeout_ms=FIREHOSE_DRAIN_TIMEOUT_MS)
                     if verify_programming:
                         self.verify_programming(entry, image_dir)
+                        self.transport.drain(timeout_ms=FIREHOSE_DRAIN_TIMEOUT_MS)
                 elif elem.tag == "read":
+                    self.transport.drain(timeout_ms=FIREHOSE_DRAIN_TIMEOUT_MS)
                     self.read_to_file(elem, image_dir, progress=progress)
+                    self.transport.drain(timeout_ms=FIREHOSE_DRAIN_TIMEOUT_MS)
                 elif elem.tag == "firmwarewrite" and elem.get("filename", ""):
+                    self.transport.drain(timeout_ms=FIREHOSE_DRAIN_TIMEOUT_MS)
                     self.write_file_element(elem, image_dir, progress=progress)
+                    self.transport.drain(timeout_ms=FIREHOSE_DRAIN_TIMEOUT_MS)
                 elif elem.tag == "patch":
-                    self.send_element(elem)
+                    self.transport.drain(timeout_ms=FIREHOSE_DRAIN_TIMEOUT_MS)
+                    self.send_element(_filter_element_attrs(elem, FIREHOSE_PATCH_ATTRS))
+                    self.transport.drain(timeout_ms=FIREHOSE_DRAIN_TIMEOUT_MS)
                 elif elem.tag == "erase":
+                    self.transport.drain(timeout_ms=FIREHOSE_DRAIN_TIMEOUT_MS)
                     self.erase(elem)
+                    self.transport.drain(timeout_ms=FIREHOSE_DRAIN_TIMEOUT_MS)
                 else:
+                    self.transport.drain(timeout_ms=FIREHOSE_DRAIN_TIMEOUT_MS)
                     self.send_element(elem)
+                    self.transport.drain(timeout_ms=FIREHOSE_DRAIN_TIMEOUT_MS)
 
     def program(self, entry: ProgramEntry, image_dir: Path, progress=None) -> None:
         image_path = image_dir / entry.filename
@@ -485,6 +524,21 @@ def _extract_xml(text: str) -> str:
     if end == -1:
         return text[start:]
     return text[start : end + len("</data>")]
+
+
+def _protocol_element(elem: ET.Element) -> ET.Element:
+    if elem.tag == "patch":
+        return _filter_element_attrs(elem, FIREHOSE_PATCH_ATTRS)
+    if elem.tag == "program":
+        return _filter_element_attrs(elem, FIREHOSE_PROGRAM_ATTRS)
+    return ET.fromstring(ET.tostring(elem))
+
+
+def _filter_element_attrs(elem: ET.Element, allowed: frozenset[str]) -> ET.Element:
+    return ET.Element(
+        elem.tag,
+        {key: value for key, value in elem.attrib.items() if key in allowed},
+    )
 
 
 def _wrap_element(elem: ET.Element) -> str:
